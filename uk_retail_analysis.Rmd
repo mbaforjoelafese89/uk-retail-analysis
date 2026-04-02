@@ -1,0 +1,326 @@
+---
+title: "UK Online Retail — Portfolio Analysis"
+author: "Mbafor joel afese"
+
+output:
+  html_document:
+    self_contained: true
+    theme: flatly
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 9, fig.height = 5)
+```
+
+# Introduction
+
+This report presents a comprehensive analysis of a UK-based online retail business using a transactional dataset spanning 2010–2011. The analysis covers data cleaning, exploratory data analysis, sales trends, product performance, customer segmentation, market basket analysis, and revenue forecasting.
+
+**Dataset:** UCI Online Retail Dataset  
+**Source:** Kaggle  
+**Records:** ~541,000 transactions  
+**Period:** December 2010 – December 2011
+
+---
+
+# Libraries & Data Loading
+
+```{r libraries}
+library(dplyr)
+library(ggplot2)
+library(lubridate)
+library(arules)
+library(forecast)
+library(readxl)
+```
+
+```{r load-data}
+online_retail <- read_excel("Online_retail.xlsx")
+head(online_retail)
+```
+
+---
+
+# Data Cleaning
+
+Before any analysis, the raw data needs to be cleaned to remove incomplete and invalid records.
+
+**Steps taken:**
+
+- Converted `InvoiceDate` to a proper datetime format
+- Removed rows with missing `CustomerID`
+- Removed cancelled orders (invoices starting with "C")
+- Removed negative or zero quantities and prices
+- Created a `Revenue` column (`Quantity × UnitPrice`)
+
+```{r cleaning}
+online_retail$InvoiceDate <- as.POSIXct(online_retail$InvoiceDate,
+                                        format = "%m/%d/%Y %H:%M")
+
+retail_clean <- online_retail %>%
+  filter(!is.na(CustomerID),
+         !grepl("^C", InvoiceNo),
+         Quantity > 0,
+         UnitPrice > 0) %>%
+  mutate(
+    Revenue = Quantity * UnitPrice,
+    Date    = as.Date(InvoiceDate),
+    Year    = format(InvoiceDate, "%Y"),
+    Month   = format(InvoiceDate, "%m"),
+    Day     = format(InvoiceDate, "%d")
+  )
+
+cat("Rows after cleaning:", nrow(retail_clean), "\n")
+cat("Columns:", ncol(retail_clean), "\n")
+```
+
+---
+
+# Key Business Metrics
+
+```{r metrics}
+total_revenue       <- sum(retail_clean$Revenue)
+total_customers     <- length(unique(retail_clean$CustomerID))
+total_transactions  <- length(unique(retail_clean$InvoiceNo))
+average_order_value <- total_revenue / total_transactions
+
+cat("Total Revenue:        £", round(total_revenue, 2), "\n")
+cat("Total Customers:      ",  total_customers, "\n")
+cat("Total Transactions:   ",  total_transactions, "\n")
+cat("Average Order Value:  £", round(average_order_value, 2), "\n")
+```
+
+> The business generated over **£8.9 million** in revenue from **4,372 unique customers** across **22,190 transactions**.
+
+---
+
+# Sales Trend Analysis
+
+## Monthly Revenue Trend
+
+```{r monthly-trend}
+monthly_revenue <- retail_clean %>%
+  group_by(Year, Month) %>%
+  summarise(MonthlyRevenue = sum(Revenue), .groups = "drop") %>%
+  arrange(Year, Month) %>%
+  mutate(Period = paste(Year, Month, sep = "-"))
+
+ggplot(monthly_revenue,
+       aes(x = Period, y = MonthlyRevenue, group = 1)) +
+  geom_line(color = "steelblue", lwd = 1.2) +
+  geom_point(color = "steelblue", size = 2) +
+  labs(title = "Monthly Revenue Trend (2010–2011)",
+       x = "Month", y = "Revenue (£)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Daily Revenue Trend
+
+```{r daily-trend}
+daily_sales <- retail_clean %>%
+  group_by(Date) %>%
+  summarise(DailyRevenue = sum(Revenue, na.rm = TRUE))
+
+ggplot(daily_sales, aes(x = Date, y = DailyRevenue)) +
+  geom_line(color = "steelblue", alpha = 0.8) +
+  geom_smooth(method = "loess", color = "red", se = FALSE, linetype = "dashed") +
+  labs(title = "Daily Revenue Trend with Smoothed Trendline",
+       x = "Date", y = "Revenue (£)") +
+  theme_minimal()
+```
+
+---
+
+# Revenue by Country
+
+The business is predominantly UK-based but ships internationally. Below are the top 10 countries by total revenue.
+
+```{r country-revenue}
+revenue_country <- retail_clean %>%
+  group_by(Country) %>%
+  summarise(TotalRevenue = sum(Revenue, na.rm = TRUE)) %>%
+  arrange(desc(TotalRevenue))
+
+top_countries <- revenue_country %>% slice_max(TotalRevenue, n = 10)
+
+ggplot(top_countries,
+       aes(x = reorder(Country, TotalRevenue), y = TotalRevenue)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Top 10 Countries by Revenue",
+       x = "Country", y = "Total Revenue (£)") +
+  theme_minimal()
+```
+
+> The **United Kingdom** dominates revenue, followed by **Netherlands**, **EIRE**, and **Germany**.
+
+---
+
+# Product Performance
+
+## Top 10 Products by Revenue
+
+```{r product-revenue}
+product_sales <- retail_clean %>%
+  group_by(Description) %>%
+  summarise(
+    TotalQuantity = sum(Quantity),
+    TotalRevenue  = sum(Revenue),
+    Transactions  = n()
+  ) %>%
+  arrange(desc(TotalRevenue))
+
+top_products <- product_sales %>% slice_max(TotalRevenue, n = 10)
+
+ggplot(top_products,
+       aes(x = reorder(Description, TotalRevenue), y = TotalRevenue)) +
+  geom_bar(stat = "identity", fill = "darkgreen") +
+  coord_flip() +
+  labs(title = "Top 10 Products by Revenue",
+       x = "Product", y = "Revenue (£)") +
+  theme_minimal()
+```
+
+## Top 10 Products by Quantity Sold
+
+```{r product-quantity}
+top_qty <- product_sales %>% slice_max(TotalQuantity, n = 10)
+
+ggplot(top_qty,
+       aes(x = reorder(Description, TotalQuantity), y = TotalQuantity)) +
+  geom_bar(stat = "identity", fill = "coral") +
+  coord_flip() +
+  labs(title = "Top 10 Products by Quantity Sold",
+       x = "Product", y = "Units Sold") +
+  theme_minimal()
+```
+
+---
+
+# Customer Analysis
+
+## Top 10 Customers by Spending
+
+```{r top-customers}
+customer_summary <- retail_clean %>%
+  group_by(CustomerID) %>%
+  summarise(
+    TotalSpent     = sum(Revenue, na.rm = TRUE),
+    TotalPurchases = n_distinct(InvoiceNo),
+    TotalItems     = sum(Quantity, na.rm = TRUE)
+  ) %>%
+  arrange(desc(TotalSpent))
+
+top_customers <- customer_summary %>% slice_max(TotalSpent, n = 10)
+
+ggplot(top_customers,
+       aes(x = reorder(as.factor(CustomerID), TotalSpent), y = TotalSpent)) +
+  geom_bar(stat = "identity", fill = "purple") +
+  coord_flip() +
+  labs(title = "Top 10 Customers by Total Spending",
+       x = "Customer ID", y = "Total Spending (£)") +
+  theme_minimal()
+```
+
+---
+
+# RFM Analysis & Customer Segmentation
+
+RFM (Recency, Frequency, Monetary) is a proven framework for understanding customer behaviour. K-Means clustering is used to group customers into 4 distinct segments.
+
+```{r rfm}
+max_date <- max(retail_clean$InvoiceDate)
+
+rfm_table <- retail_clean %>%
+  group_by(CustomerID) %>%
+  summarise(
+    Recency   = as.numeric(difftime(max_date, max(InvoiceDate), units = "days")),
+    Frequency = n_distinct(InvoiceNo),
+    Monetary  = sum(Revenue, na.rm = TRUE)
+  ) %>%
+  na.omit()
+
+# Scale and cluster
+rfm_scaled         <- scale(rfm_table[, 2:4])
+set.seed(123)
+kmeans_model       <- kmeans(rfm_scaled, centers = 4, nstart = 25)
+rfm_table$Cluster  <- as.factor(kmeans_model$cluster)
+
+# Cluster summary
+cluster_summary <- aggregate(rfm_table[, 2:4],
+                             by = list(Cluster = rfm_table$Cluster),
+                             mean)
+print(cluster_summary)
+```
+
+```{r rfm-plot}
+ggplot(rfm_table, aes(x = Frequency, y = Monetary, color = Cluster)) +
+  geom_point(alpha = 0.6, size = 2) +
+  labs(title = "Customer Segmentation via K-Means Clustering",
+       x = "Purchase Frequency", y = "Total Spending (£)",
+       color = "Cluster") +
+  theme_minimal()
+```
+
+> Customers are grouped into 4 segments ranging from high-value loyal customers to low-engagement one-time buyers.
+
+---
+
+# Market Basket Analysis
+
+Market basket analysis identifies products frequently bought together, enabling cross-selling and upselling strategies.
+
+```{r basket}
+transactions_list <- split(retail_clean$Description, retail_clean$InvoiceNo)
+transactions      <- as(transactions_list, "transactions")
+
+rules <- apriori(
+  transactions,
+  parameter = list(support = 0.01, confidence = 0.3, minlen = 2)
+)
+
+inspect(sort(rules, by = "lift")[1:10])
+```
+
+> Rules with high **lift** values indicate strong product associations that can inform product bundling and recommendation strategies.
+
+---
+
+# Sales Forecasting
+
+Using Holt-Winters exponential smoothing to forecast the next 30 days of revenue based on weekly seasonality patterns.
+
+```{r forecast}
+sales_ts       <- ts(daily_sales$DailyRevenue, frequency = 7)
+forecast_model <- HoltWinters(sales_ts)
+sales_forecast <- forecast(forecast_model, h = 30)
+
+plot(sales_forecast,
+     main = "Sales Forecast — Next 30 Days",
+     xlab = "Time",
+     ylab = "Revenue (£)",
+     col  = "steelblue")
+```
+
+> The forecast captures the upward trend and weekly seasonality observed in the data, projecting continued revenue growth into the next 30 days.
+
+---
+
+# Conclusion
+
+This analysis of the UK Online Retail dataset revealed several key insights:
+
+- **Revenue** peaks in **November–December**, suggesting strong seasonal demand
+- The **UK** accounts for the majority of revenue, but international markets show growth potential
+- A small group of **high-value customers** contribute disproportionately to total revenue — retention strategies should target this group
+- **Market basket analysis** identified strong product associations useful for cross-selling
+- The **sales forecast** projects continued growth with clear weekly seasonality
+
+---
+
+*Report generated using R | Dataset: UCI Online Retail | Author: Mbafor Joel Afese*
